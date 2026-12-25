@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.o
+*.log
+config.json
+lvstream
+lvtool

@@ -1,0 +1,40 @@
+# 相机实时取景应用（Canon EOS 5D Mark II）
+
+启动：双击桌面「相机实时取景」，或运行 `~/camera_live/start.sh`。
+
+功能：低延迟实时取景（预览数字缩放 1x–4x）、拍照（自动对焦+曝光/清晰度质检）、参数控制（ISO/光圈/曝光补偿/对焦/白平衡、更多参数）、B门长曝光（1–3600 秒，超过 30 秒）、延时拍照、定时拍照（间隔/张数/暂停/倒计时/合成延时视频）、证件照裁剪（自动人脸检测裁剪/参考框）、换底(实验)/6寸排版、照片回看、打开文件夹、删除本地+相机卡、同步相机卡新照片、直方图/过曝提示、配置自动记忆。
+
+快捷键：空格=拍照，A=自动对焦，+/-=预览缩放，0=缩放复原，F11=全屏，Esc=退出全屏，F9=隐藏/显示控制面板。
+
+人脸检测模型：`~/camera_live/models/`（OpenCV haarcascade/lbp，来自系统 opencv-data 包）。
+
+配置文件：`~/camera_live/config.json`（记住上次参数、输出目录、延时/定时/证件照选项，不纳入版本管理）。
+日志：`~/camera_live/loop.log` 为旧定时脚本日志；本应用状态在界面底部和 `~/camera_live/lvstream.log`。
+
+## 编译与依赖
+
+系统依赖（Ubuntu/Debian）：
+
+```bash
+sudo apt install python3 python3-tk python3-pil python3-numpy python3-opencv \
+  libgphoto2-dev gphoto2 ffmpeg
+```
+
+编译附带的小工具：
+
+```bash
+cd ~/camera_live
+gcc -O2 -o lvstream lvstream.c $(pkg-config --cflags --libs libgphoto2)
+gcc -O2 -o lvtool lvtool.c $(pkg-config --cflags --libs libgphoto2)
+```
+
+## 项目结构
+
+| 文件 | 说明 |
+|---|---|
+| `viewer.py` | 主应用（Tkinter 界面 + 相机控制） |
+| `lvstream.c` | 低延迟实时取景取流（libgphoto2） |
+| `lvtool.c` | 早期对焦/取景测试工具 |
+| `start.sh` / `stop.sh` | 启动 / 停止应用 |
+| `loop.py` | 早期定时拍照脚本 |
+| `models/` | OpenCV 人脸检测模型（来自系统 `opencv-data` 包） |
