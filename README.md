@@ -47,6 +47,20 @@ gcc -O2 -o lvtool lvtool.c $(pkg-config --cflags --libs libgphoto2)
 | `loop.py` | 早期定时拍照脚本 |
 | `models/` | OpenCV 人脸检测模型（来自 `opencv/opencv` 数据文件） |
 
+## 自动拍摄与参数优化
+
+`loop.py` 可以每隔 60 秒自动拍摄一张，并自动评估曝光/高光溢出/清晰度/快门速度，
+动态调整 ISO、曝光补偿；画质不达标会自动重拍（最多 2 次）。拍摄间隙会自动恢复实时取景。
+
+```bash
+cd ~/camera_live
+nohup python3 loop.py >/dev/null 2>&1 &   # 启动，每 60 秒一张
+./stop_auto.sh                            # 停止并恢复实时取景
+```
+
+日志：`auto_shoot.log`；当前参数与最佳照片记录：`auto_state.json`；
+自动选出的最佳照片：`~/图片/DslrDashboard/auto_best.JPG`。
+
 ## 开源协议
 
 - 本项目代码采用 **MIT License**，见 [LICENSE](LICENSE)。
