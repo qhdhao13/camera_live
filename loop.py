@@ -80,13 +80,17 @@ def apply_settings():
 
 def stop_preview():
     run([os.path.join(DIR, "stop.sh")], timeout=15)
-    for _ in range(25):
+    waited = 0.0
+    for _ in range(30):
         rc, _ = run(["pgrep", "-x", "lvstream"], timeout=5)
         rc2, _ = run(["pgrep", "-f", "^python3 .*/camera_live/viewer\\.py$"], timeout=5)
         if rc != 0 and rc2 != 0:
-            time.sleep(0.5)
+            time.sleep(0.8)
             break
         time.sleep(0.2)
+        waited += 0.2
+    if waited > 0.6:
+        log(f"WARN stop_preview waited {waited:.1f}s for preview to exit")
 
 
 def start_preview():
@@ -112,7 +116,13 @@ def capture():
     f = newest_file(before)
     if f is None:
         lines = [x.strip() for x in out.strip().splitlines() if x.strip()]
-        log(f"ERROR capture rc={rc}: {(lines[-1] if lines else 'no output')[:180]}")
+        detail = " | ".join(lines[:2] + lines[-1:]) if lines else "no output"
+        psout = run(["ps", "-eo", "pid,cmd"], timeout=5)[1]
+        holders = [x.strip() for x in psout.splitlines()
+                   if any(k in x for k in ("viewer.py", "lvstream", "gphoto2"))
+                   and "ps -eo" not in x and "loop.py" not in x]
+        log(f"ERROR capture rc={rc}: {detail[:220]}")
+        log("ERROR holders: " + (" ; ".join(holders[:6]) or "none"))
     return f
 
 
@@ -343,6 +353,7 @@ def main():
     try:
         while not stop_flag:
             t_next = time.time() + INTERVAL
+            stop_preview()
             path = capture()
             res = None
             retries = 0
