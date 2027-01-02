@@ -11,12 +11,18 @@ import os, sys, time, json, subprocess, glob, signal, shutil, math
 from PIL import Image, ExifTags
 import numpy as np
 
-DIR = os.path.dirname(os.path.abspath(__file__))
-OUT = "/home/hfm/图片/DslrDashboard"
-LOG = os.path.join(DIR, "auto_shoot.log")
-STATE_PATH = os.path.join(DIR, "auto_state.json")
-PID_PATH = os.path.join(DIR, "auto_shoot.pid")
-STOP_FILE = os.path.join(DIR, "auto_stop")
+from cameralive.paths import APP_DIR, ensure_runtime_dirs, load_config, state_file
+DIR = APP_DIR
+_cfg = load_config()
+OUT = os.path.abspath(os.path.expanduser(_cfg.get("outdir") or os.path.join("~", "图片", "DslrDashboard")))
+try:
+    ensure_runtime_dirs(OUT)
+except Exception:
+    pass
+LOG = state_file("auto_shoot.log")
+STATE_PATH = state_file("auto_state.json")
+PID_PATH = state_file("auto_shoot.pid")
+STOP_FILE = state_file("auto_stop")
 BEST_PATH = os.path.join(OUT, "auto_best.JPG")
 INTERVAL = int(os.environ.get("AUTO_INTERVAL", "60"))
 ONCE = "--once" in sys.argv
@@ -83,7 +89,7 @@ def stop_preview():
     waited = 0.0
     for _ in range(30):
         rc, _ = run(["pgrep", "-x", "lvstream"], timeout=5)
-        rc2, _ = run(["pgrep", "-f", "^python3 .*/camera_live/viewer\\.py$"], timeout=5)
+        rc2, _ = run(["pgrep", "-f", "^python3 " + os.path.join(DIR, "viewer.py") + "$"], timeout=5)
         if rc != 0 and rc2 != 0:
             time.sleep(0.8)
             break

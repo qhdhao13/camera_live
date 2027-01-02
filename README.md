@@ -8,7 +8,7 @@
 
 > A lightweight Linux desktop app for low-latency Canon EOS live view and tethered shooting via gphoto2/libgphoto2 (tested on EOS 5D Mark II).
 
-启动：双击桌面「相机实时取景」，或运行 `~/camera_live/start.sh`。
+启动：双击桌面「相机实时取景」，或运行项目目录下的 `./start.sh`。
 
 功能：低延迟实时取景（预览数字缩放 1x–4x）、拍照（自动对焦+曝光/清晰度质检）、参数控制（ISO/光圈/曝光补偿/对焦/白平衡、更多参数）、B门长曝光（1–3600 秒，超过 30 秒）、延时拍照、定时拍照（间隔/张数/暂停/倒计时/合成延时视频）、证件照裁剪（自动人脸检测裁剪/参考框）、换底(实验)/6寸排版、照片回看、打开文件夹、删除本地+相机卡、同步相机卡新照片、直方图/过曝提示、配置自动记忆。
 
@@ -16,39 +16,68 @@
 
 快捷键：空格=拍照，A=自动对焦，+/-=预览缩放，0=缩放复原，F11=全屏，Esc=退出全屏，F9=隐藏/显示控制面板，F8=大师拍摄，F7=应用大师参数，F6=点评上一张。
 
-人脸检测模型：`~/camera_live/models/`（OpenCV haarcascade/lbp，来自系统 opencv-data 包）。
+人脸检测模型：`models/`（OpenCV haarcascade/lbp，来自系统 opencv-data 包）。
 
-配置文件：`~/camera_live/config.json`（记住上次参数、输出目录、延时/定时/证件照选项及大师智能体开关/场景，不纳入版本管理）。
-日志：`~/camera_live/loop.log` 为旧定时脚本日志；本应用状态在界面底部和 `~/camera_live/lvstream.log`；大师点评报告保存在输出目录 `master_report_*.txt`。
+## 安装与迁移
 
-## 编译与依赖
+```bash
+cd 项目目录
+./install.sh              # 编译 lvstream/lvtool、检查依赖、安装桌面快捷方式
+./install.sh --deps       # 先通过 apt 安装系统依赖（需要 sudo）
+./install.sh --test       # 安装后运行离线自动化测试
+```
 
 系统依赖（Ubuntu/Debian）：
 
 ```bash
 sudo apt install python3 python3-tk python3-pil python3-numpy python3-opencv \
-  libgphoto2-dev gphoto2 ffmpeg
+  libgphoto2-dev gphoto2 ffmpeg gcc pkg-config xdotool
 ```
 
-编译附带的小工具：
+默认路径不再写死用户名，可用环境变量覆盖（适用于迁移或自定义目录）：
 
-```bash
-cd ~/camera_live
-gcc -O2 -o lvstream lvstream.c $(pkg-config --cflags --libs libgphoto2)
-gcc -O2 -o lvtool lvtool.c $(pkg-config --cflags --libs libgphoto2)
-```
+| 环境变量 | 说明 | 默认值 |
+|---|---|---|
+| `CAMERA_LIVE_HOME` | 项目根目录 | 本脚本所在目录 |
+| `CAMERA_LIVE_OUTDIR` | 默认照片/调色/报告输出目录 | `~/图片/DslrDashboard` |
+| `CAMERA_LIVE_CONFIG` | 配置文件路径 | `<项目目录>/config.json` |
+| `CAMERA_LIVE_MODELS` | OpenCV 模型目录 | `<项目目录>/models` |
+| `CAMERA_LIVE_STATE_DIR` | 日志/状态文件目录 | `<项目目录>` |
+| `CAMERA_LIVE_LVSTREAM` | lvstream 可执行文件 | `<项目目录>/lvstream` |
+| `CAMERA_LIVE_PREVIEW_FPS` | 预览渲染帧率上限（5–30） | `16` |
+| `CAMERA_LIVE_AI_MIN_INTERVAL` | 实时分析最小间隔秒 | `1.0` |
+| `CAMERA_LIVE_AI_MAX_INTERVAL` | 实时分析最大间隔秒 | `2.5` |
 
-## 项目结构
+配置文件由应用自动记忆（上次参数、输出目录、延时/定时/证件照选项及大师智能体开关/场景），不纳入版本管理。日志：`lvstream.log`、`loop.log`；大师点评报告保存在输出目录 `master_report_*.txt`。
 
-| 文件 | 说明 |
+## 项目结构（模块化）
+
+| 文件/目录 | 说明 |
 |---|---|
-| `viewer.py` | 主应用（Tkinter 界面 + 相机控制 + 大师智能体界面） |
-| `master.py` | 摄影大师智能体（场景识别、参数推荐、点评、调色、可选 LLM） |
-| `lvstream.c` | 低延迟实时取景取流（libgphoto2） |
-| `lvtool.c` | 早期对焦/取景测试工具 |
-| `start.sh` / `stop.sh` | 启动 / 停止应用 |
+| `viewer.py` | 启动入口（精简为调用 `cameralive.app.App`） |
+| `cameralive/app.py` | 主应用：相机控制、拍摄、延时/定时、证件照、回看、配置 |
+| `cameralive/master_ui.py` | 摄影大师智能体界面（Mixin）：实时面板、一键拍摄、点评窗口 |
+| `cameralive/master/` | 摄影大师智能体模块：`knowledge` / `utils` / `analysis` / `advisor` / `critique` / `grade` / `cli` |
+| `cameralive/imaging.py` | 图像质检、人脸检测、证件照裁剪/换底/排版 |
+| `cameralive/overlays.py` | 预览叠加层与缓存（大师徽标、三分线、直方图等） |
+| `cameralive/stream.py` | lvstream 取流子进程与帧共享 |
+| `cameralive/camera.py` | gphoto2 调用与相机参数解析 |
+| `cameralive/paths.py` | 可配置路径、配置读写与默认值 |
+| `cameralive/theme.py` | 统一配色、字体层级与状态反馈 |
+| `cameralive/throttle.py` | 自适应分析节流器 |
+| `master.py` | 兼容命令行入口：`python3 master.py 图片.JPG [--grade]` |
+| `lvstream.c` / `lvtool.c` | 低延迟取流 / 早期对焦取景测试工具 |
+| `install.sh` / `start.sh` / `stop.sh` | 安装迁移 / 启动 / 停止 |
 | `loop.py` / `stop_auto.sh` | 自动拍照与参数优化循环 / 停止脚本 |
+| `tests/` | 离线自动化测试（unittest，不依赖相机） |
 | `models/` | OpenCV 人脸检测模型（来自 `opencv/opencv` 数据文件） |
+
+## 性能与界面优化
+
+- **实时分析节流**：分析间隔根据耗时在 1.0–2.5 秒间自适应；画面分析前先缩到 640px 内，OpenCV 限制单线程，避免多核 CPU 峰值。
+- **叠加层缓存**：大师叠加层按分析结果缓存，直方图按约 4fps 更新，并与大师层合并后每帧只做一次透明合成。
+- **帧率控制**：默认预览渲染上限 16fps（可调），实测实时取景 CPU 占用从约 150% 降到约 80%，延迟仍保持几十毫秒。
+- **界面**：统一深色主题、Noto Sans CJK 字体层级；右侧面板加宽到 300px，大师页改为卡片式 2×2 选项与结果卡；底部状态栏带颜色圆点与语义色（进行中/完成/失败）。
 
 ## 自动拍摄与参数优化
 
@@ -56,19 +85,18 @@ gcc -O2 -o lvtool lvtool.c $(pkg-config --cflags --libs libgphoto2)
 动态调整 ISO、曝光补偿；画质不达标会自动重拍（最多 2 次）。拍摄间隙会自动恢复实时取景。
 
 ```bash
-cd ~/camera_live
 nohup python3 loop.py >/dev/null 2>&1 &   # 启动，每 60 秒一张
 ./stop_auto.sh                            # 停止并恢复实时取景
 ```
 
 日志：`auto_shoot.log`；当前参数与最佳照片记录：`auto_state.json`；
-自动选出的最佳照片：`~/图片/DslrDashboard/auto_best.JPG`。
+自动选出的最佳照片：`<输出目录>/auto_best.JPG`。
 
 ## 摄影大师智能体
 
 在应用右侧切换到「🎓 大师智能体」标签页：
 
-- **实时指导**：取景时约每 0.8 秒分析一次画面，在预览上叠加场景/评分徽标、构图辅助线、人脸框与水平线，并在侧栏给出最多 4 条建议。
+- **实时指导**：自适应间隔分析画面，在预览上叠加场景/评分徽标、构图辅助线、人脸框与水平线，并在侧栏给出最多 4 条建议。
 - **构图辅助线**：即使关闭实时指导也可单独显示三分线。
 - **应用大师参数**（F7）：按当前场景与现场测光结果生成参数并写入相机。
 - **大师拍摄**（F8）：自动应用参数→拍摄→评分→按点评调整重拍（最多 3 次，取最高分）→可选拍 -1/0/+1EV 合成 HDR→按场景调色另存→生成 `master_report_*.txt` 点评报告。
@@ -89,7 +117,15 @@ export MASTER_LLM_CMD="your-llm-cli"
 命令行自测（点评照片，加 `--grade` 同时输出调色结果）：
 
 ```bash
-python3 ~/camera_live/master.py 图片.JPG [--grade]
+python3 master.py 图片.JPG [--grade]
+```
+
+## 自动化测试
+
+离线测试不访问相机，覆盖：大师分析/推荐/点评/调色、路径与环境变量、相机参数与文件解析、图像质检/证件照排版、节流器、叠加层缓存与状态颜色。
+
+```bash
+python3 -m unittest discover -s tests -v
 ```
 
 ## 开源协议

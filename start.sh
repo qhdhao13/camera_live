@@ -2,7 +2,7 @@
 # 启动低延迟 Canon 实时取景窗口
 DIR="$(cd "$(dirname "$0")" && pwd)"
 pkill -x mpv 2>/dev/null
-pkill -f '^python3 .*/camera_live/viewer\.py$' 2>/dev/null
+pkill -f "^python3 $DIR/viewer\.py$" 2>/dev/null
 if pgrep -x lvstream >/dev/null; then
   kill -TERM $(pgrep -x lvstream) 2>/dev/null; sleep 1
 fi
