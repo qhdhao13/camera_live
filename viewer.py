@@ -8,13 +8,18 @@ sheet, review/gallery, card sync/delete, histogram, quality check, config sync.
 import os, sys, io, time, glob, re, json, math, struct, signal, threading, subprocess
 import tkinter as tk
 from tkinter import messagebox, filedialog, simpledialog
-from PIL import Image, ImageTk, ImageDraw
+from PIL import Image, ImageTk, ImageDraw, ImageFont
 import numpy as np
 
 try:
     import cv2
 except Exception:
     cv2 = None
+
+try:
+    import master as master_agent
+except Exception:
+    master_agent = None
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_DIR = os.path.join(DIR, "models")
@@ -69,6 +74,8 @@ DEFAULT_CFG = {
     "mode": "AV", "shutter": "auto", "metering": "Evaluative",
     "format": "L", "drive": "Single", "style": "Neutral",
     "zoom": "1x", "id_face_auto": True, "bulb_secs": 60,
+    "master_live": True, "master_grid": True, "master_grade": True,
+    "master_hdr": True, "master_scene": "自动识别",
 }
 
 
@@ -562,6 +569,19 @@ class App:
         self.outdir_var = tk.StringVar(value=OUT)
         self.hist_var = tk.BooleanVar(value=bool(self.cfg.get("histogram", True)))
         self.auto_face_var = tk.BooleanVar(value=bool(self.cfg.get("id_face_auto", True)))
+        # ---- 摄影大师智能体状态 ----
+        self.master_live_var = tk.BooleanVar(value=bool(self.cfg.get("master_live", True)))
+        self.master_grid_var = tk.BooleanVar(value=bool(self.cfg.get("master_grid", True)))
+        self.master_grade_var = tk.BooleanVar(value=bool(self.cfg.get("master_grade", True)))
+        self.master_hdr_var = tk.BooleanVar(value=bool(self.cfg.get("master_hdr", True)))
+        self.master_scene_var = tk.StringVar(value=self.cfg.get("master_scene", "自动识别"))
+        self.master_result = None
+        self.master_busy = False
+        self.master_last = 0.0
+        self.master_ui_ts = 0.0
+        self.last_master_photo = None
+        self.last_recipe = None
+        self._cjk_fonts = {}
 
         root = self.root
         left = tk.Frame(root, bg="black")
@@ -575,13 +595,37 @@ class App:
                                   height=1, font=("DejaVu Sans", 10))
         self.cam_label.pack(side="bottom", fill="x")
 
-        panel = tk.Frame(root, bg="#202020", width=266)
-        panel.pack(side="right", fill="y")
-        panel.pack_propagate(False)
-        self.panel = panel
+        panel_outer = tk.Frame(root, bg="#202020", width=266)
+        panel_outer.pack(side="right", fill="y")
+        panel_outer.pack_propagate(False)
+        self.panel = panel_outer
+
+        tabbar = tk.Frame(panel_outer, bg="#161616")
+        tabbar.pack(side="top", fill="x")
+        self.tab_cam_btn = tk.Button(tabbar, text="📷 相机", relief="flat",
+                                     bg="#2d7ef7", fg="white", height=1,
+                                     activebackground="#3d8bf7", activeforeground="white",
+                                     font=("DejaVu Sans", 10, "bold"),
+                                     command=lambda: self.switch_tab("cam"))
+        self.tab_cam_btn.pack(side="left", fill="x", expand=True, padx=(2, 1), pady=2)
+        self.tab_master_btn = tk.Button(tabbar, text="🎓 大师智能体", relief="flat",
+                                        bg="#333", fg="#ddd", height=1,
+                                        activebackground="#444", activeforeground="white",
+                                        font=("DejaVu Sans", 10, "bold"),
+                                        command=lambda: self.switch_tab("master"))
+        self.tab_master_btn.pack(side="left", fill="x", expand=True, padx=(1, 2), pady=2)
+
+        self.status = tk.Label(panel_outer, text="启动中…", bg="#202020", fg="#ddd",
+                               wraplength=236, justify="left", font=("DejaVu Sans", 9))
+        self.status.pack(side="bottom", fill="x", padx=10, pady=(4, 6))
+
+        self.cam_page = tk.Frame(panel_outer, bg="#202020")
+        self.master_page = tk.Frame(panel_outer, bg="#202020")
+        self.cam_page.pack(side="top", fill="both", expand=True)
+        panel = self.cam_page
 
         tk.Label(panel, text="相机控制", bg="#202020", fg="white",
-                 font=("DejaVu Sans", 13, "bold")).pack(pady=(4, 2))
+                 font=("DejaVu Sans", 13, "bold")).pack(pady=(2, 1))
 
         self.capture_btn = tk.Button(panel, text="📷 拍照", height=2,
                                      bg="#2d7ef7", fg="white",
@@ -635,9 +679,7 @@ class App:
         self._button_row(panel, [("回看", self.on_browse), ("打开文件夹", self.open_folder)])
         self._button_row(panel, [("删除上一张", self.on_delete_last), ("同步卡照片", self.on_sync_card)])
 
-        self.status = tk.Label(panel, text="启动中…", bg="#202020", fg="#ddd",
-                               wraplength=236, justify="left", font=("DejaVu Sans", 10))
-        self.status.pack(side="bottom", fill="x", padx=12, pady=6)
+        self._build_master_page(self.master_page)
 
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -651,6 +693,9 @@ class App:
         root.bind_all("<equal>", lambda e: self.step_zoom(1))
         root.bind_all("<minus>", lambda e: self.step_zoom(-1))
         root.bind_all("<Key-0>", lambda e: self.set_zoom("1x"))
+        root.bind_all("<F8>", lambda e: self.on_master_capture())
+        root.bind_all("<F7>", lambda e: self.on_master_apply())
+        root.bind_all("<F6>", lambda e: self.on_master_critique())
 
         threading.Thread(target=self._startup, daemon=True).start()
         self.root.after(4, self.tick)
@@ -744,6 +789,12 @@ class App:
         cfg["histogram"] = bool(self.hist_var.get())
         cfg["id_face_auto"] = bool(self.auto_face_var.get())
         cfg["bulb_secs"] = int(getattr(self, "bulb_secs", 60))
+        if hasattr(self, "master_live_var"):
+            cfg["master_live"] = bool(self.master_live_var.get())
+            cfg["master_grid"] = bool(self.master_grid_var.get())
+            cfg["master_grade"] = bool(self.master_grade_var.get())
+            cfg["master_hdr"] = bool(self.master_hdr_var.get())
+            cfg["master_scene"] = self.master_scene_var.get()
         cfg.update(self.more_state)
         try:
             tmp = CONFIG_PATH + ".tmp"
@@ -802,6 +853,733 @@ class App:
             self.panel.pack_forget()
         else:
             self.panel.pack(side="right", fill="y")
+
+    # ---------- 摄影大师智能体 ----------
+    def switch_tab(self, which):
+        if which == "cam":
+            self.master_page.pack_forget()
+            self.cam_page.pack(side="top", fill="both", expand=True)
+            self.tab_cam_btn.configure(bg="#2d7ef7", fg="white")
+            self.tab_master_btn.configure(bg="#333", fg="#ddd")
+        else:
+            self.cam_page.pack_forget()
+            self.master_page.pack(side="top", fill="both", expand=True)
+            self.tab_master_btn.configure(bg="#c8a24a", fg="#1a1a1a")
+            self.tab_cam_btn.configure(bg="#333", fg="#ddd")
+
+    def _cjk_font(self, size, bold=False):
+        key = (size, bold)
+        if key in self._cjk_fonts:
+            return self._cjk_fonts[key]
+        cands = [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc" if bold
+            else "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        f = None
+        for p in cands:
+            if os.path.exists(p):
+                try:
+                    f = ImageFont.truetype(p, size)
+                    break
+                except Exception:
+                    pass
+        if f is None:
+            f = ImageFont.load_default()
+        self._cjk_fonts[key] = f
+        return f
+
+    def _build_master_page(self, page):
+        tk.Label(page, text="🎓 摄影大师智能体", bg="#202020", fg="#f0d080",
+                 font=("DejaVu Sans", 13, "bold")).pack(pady=(6, 2))
+        scenes = list(master_agent.SCENES.values()) if master_agent is not None else ["自动识别"]
+        cur_scene = self.master_scene_var.get()
+        if cur_scene not in scenes:
+            cur_scene = scenes[0]
+            self.master_scene_var.set(cur_scene)
+
+        row = tk.Frame(page, bg="#202020")
+        row.pack(fill="x", padx=14, pady=1)
+        tk.Label(row, text="场景", bg="#202020", fg="#bbb", width=3, anchor="w",
+                 font=("DejaVu Sans", 10)).pack(side="left")
+        menu = tk.OptionMenu(row, self.master_scene_var, *scenes,
+                             command=self._on_master_scene_change)
+        menu.configure(width=13, bg="#333", fg="white", activebackground="#444",
+                       activeforeground="white", highlightthickness=0, relief="flat")
+        menu["menu"].configure(bg="#333", fg="white", activebackground="#c8a24a",
+                               activeforeground="#111")
+        menu.pack(side="right", fill="x", expand=True)
+        self.menus["master_scene"] = menu
+
+        opts1 = tk.Frame(page, bg="#202020")
+        opts1.pack(fill="x", padx=12, pady=(2, 0))
+        for text, var, key in (("实时指导", self.master_live_var, "live"),
+                               ("构图辅助线", self.master_grid_var, "grid"),
+                               ("自动调色", self.master_grade_var, "grade"),
+                               ("HDR包围", self.master_hdr_var, "hdr")):
+            cb = tk.Checkbutton(opts1, text=text, variable=var, bg="#202020", fg="#bbb",
+                                selectcolor="#202020", activebackground="#202020",
+                                activeforeground="white", font=("DejaVu Sans", 9),
+                                command=self._on_master_toggle)
+            cb.pack(side="left", padx=(0, 2))
+
+        btn = tk.Button(page, text="✨ 大师拍摄（一键成片）", height=2,
+                        bg="#c8a24a", fg="#1a1a1a", activebackground="#e0bb63",
+                        activeforeground="#111", font=("DejaVu Sans", 11, "bold"),
+                        relief="flat", command=self.on_master_capture)
+        btn.pack(fill="x", padx=14, pady=(5, 2))
+        self.widgets.append(btn)
+
+        row2 = tk.Frame(page, bg="#202020")
+        row2.pack(fill="x", padx=14, pady=1)
+        for text, cmd in (("应用大师参数", self.on_master_apply),
+                          ("点评上一张", self.on_master_critique)):
+            b = tk.Button(row2, text=text, height=1, command=cmd)
+            b.pack(side="left", fill="x", expand=True, padx=(0, 2))
+            self.widgets.append(b)
+        b = tk.Button(page, text="大师心法 / 参数说明…", height=1,
+                      command=self.on_master_guide)
+        b.pack(fill="x", padx=14, pady=(1, 2))
+        self.widgets.append(b)
+
+        self.master_scene_lbl = tk.Label(page, text="场景：等待分析…", bg="#202020",
+                                         fg="#9fe0ff", anchor="w",
+                                         font=("DejaVu Sans", 10, "bold"))
+        self.master_scene_lbl.pack(fill="x", padx=14, pady=(4, 0))
+        self.master_score_lbl = tk.Label(page, text="综合评分：—", bg="#202020",
+                                         fg="#f0d080", anchor="w",
+                                         font=("DejaVu Sans", 10))
+        self.master_score_lbl.pack(fill="x", padx=14, pady=(0, 2))
+
+        self.master_tips_lbl = tk.Label(page, text="打开实时指导后，大师智能体会在这里实时点评画面。",
+                                        bg="#1b1b1b", fg="#e6e6e6", justify="left",
+                                        anchor="nw", wraplength=236,
+                                        font=("DejaVu Sans", 9), padx=6, pady=6)
+        self.master_tips_lbl.pack(fill="both", expand=True, padx=12, pady=2)
+
+        self.master_quote_lbl = tk.Label(page, text="", bg="#202020", fg="#b9a06a",
+                                         justify="left", anchor="w", wraplength=236,
+                                         font=("DejaVu Sans", 9))
+        self.master_quote_lbl.pack(fill="x", padx=14, pady=(2, 4))
+
+    def _on_master_scene_change(self, value):
+        self.master_result = None
+        self.master_last = 0.0
+        self.save_prefs()
+        if value != "自动识别":
+            self.set_status(f"大师场景已锁定：{value}")
+        else:
+            self.set_status("大师场景：自动识别")
+
+    def _on_master_toggle(self):
+        self.master_last = 0.0
+        self.save_prefs()
+        if not self.master_live_var.get():
+            self.master_result = None
+            try:
+                self.master_tips_lbl.configure(text="实时指导已关闭（点上方复选框可重新开启）")
+            except Exception:
+                pass
+
+    def _maybe_master_analyze(self, im, now):
+        if master_agent is None:
+            return
+        if not self.master_live_var.get():
+            return
+        if self.master_busy or now - self.master_last < 0.8:
+            return
+        self.master_last = now
+        self.master_busy = True
+        snap = im.copy()
+        override = master_agent.SCENE_UI.get(self.master_scene_var.get(), "auto")
+
+        def work():
+            try:
+                res = master_agent.analyze(snap, fast=True, override=override)
+                self.master_result = res
+            except Exception:
+                pass
+            finally:
+                self.master_busy = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def _update_master_panel(self, res):
+        if not res or master_agent is None:
+            return
+        try:
+            m = res.get("metrics", {})
+            sc = res.get("scene_name", "—")
+            total = float(res.get("total", 0) or 0)
+            grade = res.get("grade", "—")
+            self.master_scene_lbl.configure(text=f"场景：{sc}    等级：{grade}")
+            self.master_score_lbl.configure(text=f"综合评分：{total:.0f}/100")
+            lines = []
+            hints = res.get("hints") or []
+            for h in hints[:4]:
+                prefix = {"warn": "⚠ ", "tip": "▸ ", "master": "✦ "}.get(h.get("level"), "▸ ")
+                lines.append(prefix + h.get("text", ""))
+            if not lines:
+                lines.append(res.get("lesson", ""))
+            self.master_tips_lbl.configure(text="\n".join(lines))
+            mk = res.get("master") or {}
+            if mk:
+                self.master_quote_lbl.configure(
+                    text=f"{mk.get('name', '')}\n“{mk.get('quote', '')}”")
+        except Exception:
+            pass
+
+    def draw_master_overlay(self, im, res, grid_only=False):
+        try:
+            w, h = im.size
+            ov = Image.new("RGBA", im.size, (0, 0, 0, 0))
+            d = ImageDraw.Draw(ov)
+            if self.master_grid_var.get():
+                for i in (1, 2):
+                    x = w * i // 3
+                    y = h * i // 3
+                    d.line([(x, 0), (x, h)], fill=(255, 255, 255, 52), width=1)
+                    d.line([(0, y), (w, y)], fill=(255, 255, 255, 52), width=1)
+                for fx in (1 / 3.0, 2 / 3.0):
+                    for fy in (1 / 3.0, 2 / 3.0):
+                        cx, cy = int(w * fx), int(h * fy)
+                        d.line([(cx - 6, cy), (cx + 6, cy)], fill=(255, 215, 0, 130), width=1)
+                        d.line([(cx, cy - 6), (cx, cy + 6)], fill=(255, 215, 0, 130), width=1)
+            if grid_only:
+                return Image.alpha_composite(im.convert("RGBA"), ov).convert("RGB")
+            m = res.get("metrics", {})
+            fb = m.get("face_box")
+            if fb:
+                x0 = fb[0] * w
+                y0 = fb[1] * h
+                x1 = (fb[0] + fb[2]) * w
+                y1 = (fb[1] + fb[3]) * h
+                d.rectangle([x0, y0, x1, y1], outline=(255, 215, 0, 210), width=2)
+                ey = y0 + (y1 - y0) * 0.38
+                d.line([(x0, ey), (x1, ey)], fill=(0, 255, 150, 150), width=1)
+            if m.get("horizon_found"):
+                tilt = float(m.get("tilt", 0) or 0)
+                cx = w // 2
+                cy = 36
+                half = 54
+                if abs(tilt) < 1.0:
+                    col = (80, 255, 120, 220)
+                elif abs(tilt) < 2.5:
+                    col = (255, 215, 0, 230)
+                else:
+                    col = (255, 110, 80, 240)
+                d.line([(cx - half, cy), (cx + half, cy)], fill=(255, 255, 255, 110), width=1)
+                a = math.radians(tilt)
+                dx = half * math.cos(a)
+                dy = half * math.sin(a)
+                d.line([(cx - dx, cy - dy), (cx + dx, cy + dy)], fill=col, width=3)
+                f12 = self._cjk_font(12)
+                txt = f"水平 {tilt:+.1f}°"
+                tw = d.textlength(txt, font=f12)
+                d.text((cx - tw / 2.0, cy + 8), txt, fill=col, font=f12)
+            # 场景/评分徽标
+            f_b = self._cjk_font(14, True)
+            f_s = self._cjk_font(12)
+            scene = res.get("scene_name", "—")
+            total = float(res.get("total", 0) or 0)
+            grade = res.get("grade", "—")
+            gcol = {"S": (255, 215, 0, 255), "A": (120, 255, 150, 255),
+                    "B": (150, 210, 255, 255), "C": (255, 200, 120, 255),
+                    "D": (255, 120, 120, 255)}.get(grade, (220, 220, 220, 255))
+            line1 = f"{scene}  {total:.0f}分"
+            line2 = f"等级 {grade}"
+            bw = int(d.textlength(line1, font=f_b)) + int(d.textlength(line2, font=f_s)) + 34
+            d.rounded_rectangle([10, 10, 10 + bw, 52], radius=6,
+                                fill=(0, 0, 0, 155), outline=gcol, width=1)
+            d.text((18, 15), line1, fill=(255, 255, 255, 245), font=f_b)
+            d.text((18 + bw - int(d.textlength(line2, font=f_s)) - 10, 30),
+                   line2, fill=gcol, font=f_s)
+            # 建议横幅
+            hints = res.get("hints") or []
+            tips = [hh for hh in hints if hh.get("level") in ("warn", "tip")][:2]
+            if not tips:
+                tips = [hh for hh in hints if hh.get("level") == "master"][:1]
+            if tips:
+                f_h = self._cjk_font(13)
+                maxw = w - 52
+                lines = []
+                for hh in tips:
+                    prefix = "⚠ " if hh.get("level") == "warn" else (
+                        "✦ " if hh.get("level") == "master" else "▸ ")
+                    txt = prefix + hh.get("text", "")
+                    cur = ""
+                    for ch in txt:
+                        if d.textlength(cur + ch, font=f_h) > maxw:
+                            lines.append(cur)
+                            cur = ch
+                        else:
+                            cur += ch
+                    if cur:
+                        lines.append(cur)
+                    if len(lines) >= 3:
+                        break
+                lines = lines[:3]
+                if lines:
+                    lh = 21
+                    bh = 12 + len(lines) * lh
+                    y0 = h - bh - 10
+                    d.rounded_rectangle([12, y0, w - 12, h - 10], radius=8,
+                                        fill=(0, 0, 0, 165))
+                    yy = y0 + 6
+                    for ln in lines:
+                        if ln.startswith("⚠"):
+                            c2 = (255, 190, 110, 255)
+                        elif ln.startswith("✦"):
+                            c2 = (255, 225, 150, 255)
+                        else:
+                            c2 = (190, 235, 255, 255)
+                        d.text((20, yy), ln, fill=c2, font=f_h)
+                        yy += lh
+            return Image.alpha_composite(im.convert("RGBA"), ov).convert("RGB")
+        except Exception:
+            return im
+
+    def on_master_apply(self):
+        if master_agent is None:
+            self.set_status("大师智能体模块不可用")
+            return
+        if self.busy:
+            self.set_status("相机忙，请稍候…")
+            return
+        override = master_agent.SCENE_UI.get(self.master_scene_var.get(), "auto")
+        res = self.master_result
+        if res is None or (override != "auto" and res.get("scene") != override):
+            with self.stream.lock:
+                latest = dict(self.stream.latest)
+            if latest.get("jpg"):
+                try:
+                    im = Image.open(io.BytesIO(latest["jpg"]))
+                    im.load()
+                    res = master_agent.analyze(im.convert("RGB"), fast=True,
+                                               override=override)
+                    self.master_result = res
+                except Exception:
+                    pass
+        if not res:
+            self.set_status("还没有画面可分析，请等实时取景启动")
+            return
+        scene = override if override != "auto" else res.get("scene", "general")
+        rec = master_agent.recommend(scene, res.get("metrics", {}),
+                                     self.camcfg, self.cam_state)
+        self.last_recipe = rec
+        settings = rec["settings"]
+
+        def fn():
+            errs = []
+            for k in master_agent.SETTING_ORDER:
+                if k in settings:
+                    rc, out = run_cmd(["gphoto2", "--set-config", f"{k}={settings[k]}"],
+                                      timeout=25)
+                    if rc != 0:
+                        errs.append(k.split("/")[-1])
+            msg = f"已应用{rec['scene_name']}大师参数：{master_agent.fmt_settings(settings)}"
+            if errs:
+                msg += " | 未成功: " + ",".join(errs)
+            return msg
+        self.camera_op("大师智能体：正在应用场景参数…", fn,
+                       done_cb=lambda: self.root.after(0, self._show_recipe_notes, rec))
+
+    def _show_recipe_notes(self, rec):
+        try:
+            lines = [f"【{rec['scene_name']}】{master_agent.fmt_settings(rec['settings'])}"]
+            lines += ["· " + x for x in rec.get("notes", [])]
+            self.master_tips_lbl.configure(text="\n".join(lines))
+            mk = rec.get("master") or {}
+            if mk:
+                self.master_quote_lbl.configure(
+                    text=f"{mk.get('name', '')}\n“{mk.get('quote', '')}”")
+        except Exception:
+            pass
+
+    def on_master_capture(self):
+        if master_agent is None:
+            self.set_status("大师智能体模块不可用")
+            return
+        if self.interval_active:
+            self.set_status("定时拍照进行中，请先停止定时")
+            return
+        if self.busy:
+            self.set_status("相机忙，请稍候…")
+            return
+        snap = None
+        with self.stream.lock:
+            latest = dict(self.stream.latest)
+        if latest.get("jpg"):
+            try:
+                snap = Image.open(io.BytesIO(latest["jpg"]))
+                snap.load()
+                snap = snap.convert("RGB")
+            except Exception:
+                snap = None
+        override = master_agent.SCENE_UI.get(self.master_scene_var.get(), "auto")
+        self._set_busy(True)
+        self.set_status("大师智能体：分析场景与光线…")
+
+        def work():
+            res = None
+            err = None
+            try:
+                pre = master_agent.analyze(snap, fast=True, override=override) if snap is not None else None
+                scene_eff = override if override != "auto" else (
+                    pre.get("scene") if pre else "general")
+                rec = master_agent.recommend(scene_eff,
+                                             pre.get("metrics") if pre else {},
+                                             self.camcfg, self.cam_state)
+                self.last_recipe = rec
+                res = self.run_camera_job(lambda: self._master_job(rec))
+            except Exception as e:
+                err = str(e)
+
+            def done():
+                if err:
+                    self._op_done(f"大师拍摄失败: {err[:140]}")
+                else:
+                    self._master_done(res)
+            self.root.after(0, done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _master_job(self, rec):
+        scene = rec["scene"]
+        settings = rec["settings"]
+
+        def st(t):
+            self.root.after(0, self.set_status, t)
+
+        st("大师智能体：应用场景参数…")
+        for k in master_agent.SETTING_ORDER:
+            if k in settings:
+                run_cmd(["gphoto2", "--set-config", f"{k}={settings[k]}"], timeout=25)
+        time.sleep(0.3)
+
+        cur_settings = dict(settings)
+        best = None
+        paths = []
+        attempts = 0
+        while attempts < 3:
+            attempts += 1
+            st(f"大师智能体：拍摄第 {attempts} 张…")
+            f = self._capture_file()
+            paths.append(f)
+            ex = master_agent.read_exif(f)
+            ana = master_agent.analyze(f, exif=ex,
+                                       override=scene if scene != "auto" else None)
+            if best is None or ana.get("total", 0) > best["analysis"].get("total", 0):
+                best = {"path": f, "analysis": ana, "exif": ex}
+            if master_agent.good_enough(ana, scene) or attempts >= 3:
+                break
+            changes, reasons = master_agent.tune_after_shot(
+                ana, ex, scene, cur_settings, self.camcfg)
+            if not changes:
+                break
+            st("大师智能体：按点评调整重拍（" + "，".join(reasons[:2]) + "）")
+            for k, v in changes.items():
+                run_cmd(["gphoto2", "--set-config", f"{k}={v}"], timeout=25)
+                cur_settings[k] = v
+            time.sleep(0.3)
+
+        hdr_path = None
+        hdr_crit = None
+        mode_cur = str(cur_settings.get("/main/capturesettings/autoexposuremode", "AV")).upper()
+        if rec.get("bracket") and self.master_hdr_var.get() and mode_cur in ("AV", "TV"):
+            st("大师智能体：拍摄 -1/0/+1EV 包围曝光并合成 HDR…")
+            try:
+                base_ec = float(cur_settings.get(
+                    "/main/capturesettings/exposurecompensation",
+                    rec["settings"].get("/main/capturesettings/exposurecompensation", "0")))
+            except Exception:
+                base_ec = 0.0
+            frames = []
+            for delta in (-1.0, 0.0, 1.0):
+                ec = master_agent._nearest_ec(base_ec + delta)
+                ev = master_agent._fit_choice(
+                    "/main/capturesettings/exposurecompensation", str(ec),
+                    self.camcfg, str(ec))
+                run_cmd(["gphoto2", "--set-config",
+                         f"/main/capturesettings/exposurecompensation={ev}"], timeout=25)
+                time.sleep(0.25)
+                try:
+                    frames.append(self._capture_file())
+                except Exception:
+                    pass
+            try:
+                base_ev = master_agent._fit_choice(
+                    "/main/capturesettings/exposurecompensation", str(base_ec),
+                    self.camcfg, str(base_ec))
+                run_cmd(["gphoto2", "--set-config",
+                         f"/main/capturesettings/exposurecompensation={base_ev}"], timeout=25)
+            except Exception:
+                pass
+            if len(frames) >= 2:
+                hdr_path = self._merge_hdr(frames)
+                if hdr_path:
+                    hdr_crit = master_agent.critique(
+                        hdr_path, exif=master_agent.read_exif(hdr_path),
+                        override=scene if scene != "auto" else None)
+
+        final_src = hdr_path or best["path"]
+        if hdr_crit is not None:
+            res = hdr_crit
+        else:
+            res = master_agent.critique(
+                final_src, exif=master_agent.read_exif(final_src),
+                override=scene if scene != "auto" else None)
+        graded = None
+        if self.master_grade_var.get():
+            st("大师智能体：按场景调色…")
+            try:
+                prof = rec.get("grade") or res.get("scene") or "standard"
+                graded = master_agent.grade_file(final_src, prof)
+            except Exception:
+                graded = None
+        res["recipe"] = rec
+        res["graded"] = graded
+        res["attempts"] = attempts
+        res["hdr"] = hdr_path
+        res["source"] = final_src
+        res["all_paths"] = paths
+        extra = []
+        if attempts > 1:
+            extra.append(f"闭环重拍：共 {attempts} 次，已自动选出评分最高的一张")
+        if hdr_path:
+            extra.append(f"HDR 合成：{os.path.basename(hdr_path)}（-1/0/+1EV 包围）")
+        if graded:
+            extra.append(f"大师调色（{rec.get('grade') or res.get('scene')}）：{os.path.basename(graded)}")
+        extra.append(f"采用原片：{os.path.basename(final_src)}")
+        res["critique"] = res.get("critique", "") + "\n" + "\n".join("· " + x for x in extra)
+        if os.environ.get("MASTER_LLM_URL") or os.environ.get("MASTER_LLM_CMD"):
+            st("大师智能体：生成深度点评…")
+            txt = master_agent.ask_llm(
+                master_agent._llm_prompt(res, res["critique"].splitlines()))
+            if txt:
+                res["ai_commentary"] = txt
+                res["critique"] += "\n\n【AI 摄影大师补充点评】\n" + txt
+        rp = os.path.join(OUT, time.strftime("master_report_%Y%m%d_%H%M%S.txt"))
+        master_agent.save_report(res, rp)
+        res["report_path"] = rp
+        return res
+
+    def _merge_hdr(self, frames):
+        try:
+            import cv2 as _cv2
+            imgs = []
+            for f in frames:
+                im = Image.open(f)
+                im.load()
+                im = im.convert("RGB")
+                im.thumbnail((2600, 2600), Image.LANCZOS)
+                imgs.append(_cv2.cvtColor(np.asarray(im), _cv2.COLOR_RGB2BGR))
+            if len(imgs) < 2:
+                return None
+            hh = min(x.shape[0] for x in imgs)
+            ww = min(x.shape[1] for x in imgs)
+            imgs = [x[:hh, :ww] for x in imgs]
+            try:
+                aligner = _cv2.createAlignMTB()
+                aligner.process(imgs)
+            except Exception:
+                pass
+            merger = _cv2.createMergeMertens()
+            fused = merger.process(imgs)
+            fused = np.clip(fused * 255.0, 0, 255).astype(np.uint8)
+            outp = os.path.join(OUT, time.strftime("HDR_%Y%m%d_%H%M%S.JPG"))
+            Image.fromarray(_cv2.cvtColor(fused, _cv2.COLOR_BGR2RGB)).save(
+                outp, quality=95)
+            return outp
+        except Exception:
+            return None
+
+    def _master_done(self, res):
+        self._set_busy(False)
+        if not res:
+            self.set_status("大师拍摄未返回结果")
+            return
+        self.last_master_photo = res.get("source")
+        self.master_result = res
+        self._update_master_panel(res)
+        total = float(res.get("total", 0) or 0)
+        msg = (f"大师拍摄完成：{res.get('scene_name', '')} 等级 {res.get('grade', '')} "
+               f"{total:.0f}分 → {os.path.basename(res.get('source', ''))}")
+        if res.get("graded"):
+            msg += f"（已调色 {os.path.basename(res['graded'])}）"
+        self.set_status(msg)
+        self.show_master_result(res)
+
+    def show_master_result(self, res):
+        if self.stopping:
+            return
+        win = tk.Toplevel(self.root)
+        win.title("大师点评")
+        win.configure(bg="#161616")
+        win.geometry("960x700")
+        win.transient(self.root)
+        img_path = res.get("graded") or res.get("source")
+        img_label = tk.Label(win, bg="#111")
+        img_label.pack(side="top", fill="x", padx=8, pady=(8, 4))
+        holder = {"ph": None, "img": img_path}
+        try:
+            im = Image.open(img_path)
+            im.load()
+            im.thumbnail((920, 400), Image.LANCZOS)
+            ph = ImageTk.PhotoImage(im)
+            holder["ph"] = ph
+            img_label.configure(image=ph)
+        except Exception:
+            img_label.configure(text="(无法预览)", fg="#aaa")
+
+        body = tk.Frame(win, bg="#161616")
+        body.pack(side="top", fill="both", expand=True, padx=8)
+        txt = tk.Text(body, bg="#202020", fg="#eeeeee", wrap="word", relief="flat",
+                      font=("DejaVu Sans", 10), padx=8, pady=6)
+        sb = tk.Scrollbar(body, command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        txt.pack(side="left", fill="both", expand=True)
+        txt.insert("1.0", res.get("critique", ""))
+        txt.configure(state="disabled")
+
+        bar = tk.Frame(win, bg="#161616")
+        bar.pack(side="bottom", fill="x", padx=8, pady=6)
+
+        def append_text(s):
+            try:
+                txt.configure(state="normal")
+                txt.insert("end", "\n\n" + s)
+                txt.see("end")
+                txt.configure(state="disabled")
+            except Exception:
+                pass
+
+        def ai_deep():
+            if master_agent is None:
+                return
+            if not (os.environ.get("MASTER_LLM_URL") or os.environ.get("MASTER_LLM_CMD")):
+                append_text("（未配置 AI 接口：可设置环境变量 MASTER_LLM_URL + MASTER_LLM_MODEL 或 MASTER_LLM_CMD 启用深度点评）")
+                return
+            append_text("正在请 AI 摄影大师深度点评…")
+
+            def w():
+                t = master_agent.ask_llm(
+                    master_agent._llm_prompt(res, res.get("critique", "").splitlines()))
+                self.root.after(0, append_text, ("【AI 摄影大师补充点评】\n" + t) if t else "AI 点评暂不可用")
+            threading.Thread(target=w, daemon=True).start()
+
+        if res.get("graded"):
+            def show_graded():
+                try:
+                    im2 = Image.open(res["graded"])
+                    im2.load()
+                    im2.thumbnail((920, 400), Image.LANCZOS)
+                    ph = ImageTk.PhotoImage(im2)
+                    holder["ph"] = ph
+                    img_label.configure(image=ph)
+                except Exception:
+                    pass
+
+            def show_orig():
+                try:
+                    im2 = Image.open(res["source"])
+                    im2.load()
+                    im2.thumbnail((920, 400), Image.LANCZOS)
+                    ph = ImageTk.PhotoImage(im2)
+                    holder["ph"] = ph
+                    img_label.configure(image=ph)
+                except Exception:
+                    pass
+            tk.Button(bar, text="看原片", command=show_orig).pack(side="left", padx=3)
+            tk.Button(bar, text="看调色后", command=show_graded).pack(side="left", padx=3)
+        tk.Button(bar, text="AI 深度点评", command=ai_deep).pack(side="left", padx=3)
+        tk.Button(bar, text="打开文件夹", command=self.open_folder).pack(side="left", padx=3)
+        tk.Button(bar, text="关闭", command=win.destroy).pack(side="right", padx=3)
+
+    def on_master_critique(self):
+        if master_agent is None:
+            self.set_status("大师智能体模块不可用")
+            return
+        if self.busy:
+            self.set_status("相机忙，请稍候…")
+            return
+        files = sorted(glob.glob(os.path.join(OUT, "IMG_*.JPG")), key=photo_key)
+        path = self.last_master_photo if (
+            self.last_master_photo and os.path.exists(self.last_master_photo)) else (
+            files[-1] if files else None)
+        if not path:
+            self.set_status("还没有照片可点评")
+            return
+        override = master_agent.SCENE_UI.get(self.master_scene_var.get(), "auto")
+        self._set_busy(True)
+        self.set_status(f"大师智能体：点评 {os.path.basename(path)}…")
+
+        def work():
+            res = None
+            err = None
+            try:
+                res = master_agent.critique(
+                    path, override=override if override != "auto" else None)
+                rp = os.path.join(OUT, time.strftime("master_report_%Y%m%d_%H%M%S.txt"))
+                master_agent.save_report(res, rp)
+                res["report_path"] = rp
+                res["source"] = path
+                res["graded"] = None
+            except Exception as e:
+                err = str(e)
+
+            def done():
+                self._set_busy(False)
+                if err:
+                    self.set_status(f"点评失败: {err[:120]}")
+                else:
+                    self.master_result = res
+                    self._update_master_panel(res)
+                    self.set_status(
+                        f"点评完成：{res.get('scene_name')} {res.get('grade')} "
+                        f"{res.get('total', 0):.0f}分 → {os.path.basename(path)}")
+                    self.show_master_result(res)
+            self.root.after(0, done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_master_guide(self):
+        if master_agent is None:
+            return
+        win = tk.Toplevel(self.root)
+        win.title("大师心法 / 参数说明")
+        win.configure(bg="#161616")
+        win.geometry("760x640")
+        win.transient(self.root)
+        txt = tk.Text(win, bg="#202020", fg="#e8e8e8", wrap="word", relief="flat",
+                      font=("DejaVu Sans", 10), padx=10, pady=8)
+        sb = tk.Scrollbar(win, command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        txt.pack(side="left", fill="both", expand=True)
+        lines = []
+        rec = self.last_recipe
+        if rec:
+            lines.append(f"【当前场景方案：{rec['scene_name']}】")
+            lines.append(master_agent.fmt_settings(rec["settings"]))
+            for n in rec.get("notes", []):
+                lines.append("  · " + n)
+            lines.append("")
+        lines.append("【摄影大师心法】")
+        for key, mk in master_agent.MASTERS.items():
+            lines.append(f"■ {mk['name']}（{mk['school']}）")
+            lines.append("   " + mk["lesson"])
+            lines.append("   “" + mk["quote"] + "”")
+            lines.append("")
+        lines.append("【场景要点】")
+        for k, lesson in master_agent.SCENE_LESSON.items():
+            if k == "auto":
+                continue
+            lines.append(f"· {master_agent.SCENES.get(k, k)}：{lesson}")
+        lines.append("")
+        lines.append("【快捷键】F8 大师拍摄 · F7 应用大师参数 · F6 点评上一张")
+        txt.insert("1.0", "\n".join(lines))
+        txt.configure(state="disabled")
+        tk.Button(win, text="关闭", command=win.destroy).pack(side="bottom", pady=6)
 
     # ---------- startup / camera info ----------
     def _startup(self):
@@ -1685,8 +2463,13 @@ class App:
                         x0 = (w - cw) // 2; y0 = (h - ch) // 2
                         im = im.crop((x0, y0, x0 + cw, y0 + ch)).resize((w, h), Image.BILINEAR)
                     nowf = time.monotonic()
+                    base_for_master = im.copy()
                     try:
                         self._maybe_detect_face(im, nowf)
+                    except Exception:
+                        pass
+                    try:
+                        self._maybe_master_analyze(base_for_master, nowf)
                     except Exception:
                         pass
                     try:
@@ -1697,6 +2480,20 @@ class App:
                         im = self._draw_face_box(im)
                     except Exception:
                         pass
+                    mr = self.master_result
+                    if mr and self.master_live_var.get():
+                        try:
+                            im = self.draw_master_overlay(im, mr)
+                        except Exception:
+                            pass
+                        if nowf - self.master_ui_ts > 0.4:
+                            self.master_ui_ts = nowf
+                            self._update_master_panel(mr)
+                    elif self.master_grid_var.get():
+                        try:
+                            im = self.draw_master_overlay(im, {}, grid_only=True)
+                        except Exception:
+                            pass
                     try:
                         if self.hist_var.get():
                             im = self.draw_histogram(im)

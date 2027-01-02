@@ -3,5 +3,8 @@ __pycache__/
 *.o
 *.log
 config.json
+auto_state.json
+auto_shoot.pid
+auto_stop
 lvstream
 lvtool
