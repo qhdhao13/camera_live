@@ -16,6 +16,7 @@ except Exception:
     cv2 = None
 
 from .camera import photo_key, run_cmd
+from .imaging import frame_signature, signature_diff
 from .overlays import OverlayCache, build_master_overlay_layer, cjk_font, draw_master_overlay as _draw_master_overlay
 from .theme import (FONT_FAMILY, PALETTE, apply_dark_option_menu,
                     status_level, style_secondary_button, ui_font)
@@ -149,6 +150,8 @@ class MasterUIMixin:
         self.master_result_version = getattr(self, "master_result_version", 0) + 1
         if hasattr(self, "throttle") and self.throttle is not None:
             self.throttle.reset()
+        self._last_ai_sig = None
+        self._last_ai_done = 0.0
         for name in ("overlay_cache", "grid_overlay_cache"):
             c = getattr(self, name, None)
             if c is not None:
@@ -157,13 +160,21 @@ class MasterUIMixin:
     def _maybe_master_analyze(self, im, now):
         if master_agent is None or not self.master_live_var.get():
             return
+        # 画面变化检测：画面稳定时跳过重复分析，场景明显变化时立即重新分析
+        sig = frame_signature(im)
+        diff = signature_diff(getattr(self, "_last_ai_sig", None), sig)
+        self._last_ai_sig = sig
+        if (self.master_result is not None and
+                now - getattr(self, "_last_ai_done", 0.0) < 8.0 and diff < 1.2):
+            return
+        urgent = bool(self.master_result is not None and diff > 8.0)
         thr = getattr(self, "throttle", None)
         if thr is not None:
-            if not thr.ready(now, busy=self.master_busy, enabled=True):
+            if not thr.ready(now, busy=self.master_busy, enabled=True, urgent=urgent):
                 return
             thr.begin(now)
         else:
-            if self.master_busy or now - self.master_last < 0.9:
+            if self.master_busy or now - self.master_last < (0.5 if urgent else 0.9):
                 return
         self.master_last = now
         self.master_busy = True
@@ -181,6 +192,7 @@ class MasterUIMixin:
                 res = master_agent.analyze(snap, fast=True, override=override)
                 self.master_result = res
                 self.master_result_version = getattr(self, "master_result_version", 0) + 1
+                self._last_ai_done = time.monotonic()
             except Exception:
                 pass
             finally:

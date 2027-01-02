@@ -7,7 +7,8 @@ from cameralive.overlays import (
     OverlayCache, build_master_overlay_layer, draw_guide, draw_histogram,
 )
 from cameralive.theme import status_level
-from cameralive.throttle import AdaptiveThrottle
+from cameralive.throttle import AdaptiveThrottle, FrameRateController
+from cameralive.imaging import frame_signature, signature_diff
 
 
 class ThrottleAndOverlayTests(unittest.TestCase):
@@ -25,6 +26,10 @@ class ThrottleAndOverlayTests(unittest.TestCase):
         self.assertEqual(t.interval, 1.0)
         self.assertFalse(t.ready(10.0, busy=True))
         self.assertFalse(t.ready(10.0, enabled=False))
+        t2 = AdaptiveThrottle(min_interval=2.0, max_interval=4.0)
+        t2.begin(0.0)
+        self.assertFalse(t2.ready(0.2))
+        self.assertTrue(t2.ready(0.5, urgent=True))
 
     def test_overlay_layers_and_cache(self):
         size = (400, 300)
@@ -50,6 +55,29 @@ class ThrottleAndOverlayTests(unittest.TestCase):
         cache.composite(base, ("k2", size), build)
         self.assertEqual(calls["n"], 2)
         self.assertNotEqual(base.tobytes(), out1.tobytes())
+
+    def test_frame_rate_controller(self):
+        p = FrameRateController(active_fps=20, idle_fps=6, boost_seconds=3.0)
+        self.assertAlmostEqual(p.interval(10.0), 1 / 6.0, places=3)
+        p.mark_activity(100.0)
+        self.assertAlmostEqual(p.interval(101.0), 1 / 20.0, places=3)
+        self.assertEqual(p.mode, "active")
+        self.assertAlmostEqual(p.interval(104.0), 1 / 6.0, places=3)
+        self.assertAlmostEqual(p.interval(104.0, busy=True), 1 / 20.0, places=3)
+        p.configure(active_fps=15, idle_fps=5)
+        self.assertEqual(p.active_fps, 15.0)
+        self.assertEqual(p.idle_fps, 5.0)
+        p.configure(active_fps=10, idle_fps=20)
+        self.assertLessEqual(p.idle_fps, p.active_fps)
+
+    def test_scene_change_detection(self):
+        a = Image.new("RGB", (320, 240), (40, 40, 40))
+        b = Image.new("RGB", (320, 240), (40, 40, 40))
+        c = Image.new("RGB", (320, 240), (220, 220, 220))
+        sa, sb, sc = frame_signature(a), frame_signature(b), frame_signature(c)
+        self.assertEqual(signature_diff(sa, sb), 0.0)
+        self.assertGreater(signature_diff(sa, sc), 50.0)
+        self.assertEqual(signature_diff(None, sa), 255.0)
 
     def test_guide_histogram_and_status(self):
         im = Image.new("RGB", (640, 480), (100, 110, 120))

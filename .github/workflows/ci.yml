@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk python3-pil python3-numpy python3-opencv \
+            libgphoto2-dev gphoto2 gcc pkg-config xvfb
+      - name: Compile Python and native tools
+        run: |
+          python3 -m py_compile viewer.py master.py loop.py \
+            cameralive/*.py cameralive/master/*.py
+          gcc -O2 -o lvstream lvstream.c $(pkg-config --cflags --libs libgphoto2)
+          gcc -O2 -o lvtool lvtool.c $(pkg-config --cflags --libs libgphoto2)
+      - name: Run offline and UI smoke tests (headless X)
+        run: xvfb-run -a python3 -m unittest discover -s tests -v

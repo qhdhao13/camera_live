@@ -256,3 +256,18 @@ def replace_background(pil_img, rgb, face_hint=None):
         return pil_img
 
 
+
+
+def frame_signature(im, size=(32, 24)):
+    """生成轻量灰度缩略签名，用于判断实时画面是否发生明显变化。"""
+    try:
+        return im.convert("L").resize(size, Image.BILINEAR).tobytes()
+    except Exception:
+        return None
+
+
+def signature_diff(a, b):
+    """两个画面签名的平均绝对差（0–255），用于场景变化检测。"""
+    if not a or not b or len(a) != len(b):
+        return 255.0
+    return sum(abs(x - y) for x, y in zip(a, b)) / float(len(a))

@@ -24,10 +24,11 @@ class AdaptiveThrottle:
         self.last_duration = 0.0
         self.runs = 0
 
-    def ready(self, now, busy=False, enabled=True):
+    def ready(self, now, busy=False, enabled=True, urgent=False):
         if not enabled or busy:
             return False
-        return (now - self.last_start) >= self.interval
+        gap = min(self.interval, 0.45) if urgent else self.interval
+        return (now - self.last_start) >= gap
 
     def begin(self, now):
         self.last_start = float(now)
@@ -40,3 +41,33 @@ class AdaptiveThrottle:
         elif self.last_duration < self.target * 0.7:
             self.interval = max(self.min_interval, self.interval * 0.85)
         return self.interval
+
+
+class FrameRateController:
+    """动态预览帧率：操作/拍摄时高帧率，静置取景时自动降帧省 CPU。"""
+
+    def __init__(self, active_fps=20, idle_fps=7, boost_seconds=3.0):
+        self.active_fps = max(5.0, min(30.0, float(active_fps)))
+        self.idle_fps = max(3.0, min(30.0, float(idle_fps)))
+        self.boost_seconds = max(0.5, float(boost_seconds))
+        self.last_activity = -1e9
+        self.mode = "idle"
+
+    def configure(self, active_fps=None, idle_fps=None, boost_seconds=None):
+        if active_fps is not None:
+            self.active_fps = max(5.0, min(30.0, float(active_fps)))
+        if idle_fps is not None:
+            self.idle_fps = max(3.0, min(30.0, float(idle_fps)))
+        if boost_seconds is not None:
+            self.boost_seconds = max(0.5, float(boost_seconds))
+        if self.idle_fps > self.active_fps:
+            self.idle_fps = self.active_fps
+
+    def mark_activity(self, now=None):
+        self.last_activity = float(now if now is not None else 0.0)
+
+    def interval(self, now, busy=False):
+        active = bool(busy) or (now - self.last_activity) <= self.boost_seconds
+        self.mode = "active" if active else "idle"
+        fps = self.active_fps if active else self.idle_fps
+        return 1.0 / max(1.0, fps)

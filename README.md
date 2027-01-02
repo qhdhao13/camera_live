@@ -14,7 +14,7 @@
 
 摄影大师智能体：实时分析曝光/对焦/构图/色彩与场景，给出大师心法提示与可直接写入相机的参数方案；支持一键大师拍摄（自动应用参数、闭环重拍最多 3 次、可选 -1/0/+1EV HDR 合成、按场景调色并另存 `_master` 文件）和成片点评。纯离线可用，也可通过环境变量接入外部 LLM 做深度点评。
 
-快捷键：空格=拍照，A=自动对焦，+/-=预览缩放，0=缩放复原，F11=全屏，Esc=退出全屏，F9=隐藏/显示控制面板，F8=大师拍摄，F7=应用大师参数，F6=点评上一张。
+快捷键：空格=拍照，A=自动对焦，+/-=预览缩放，0=缩放复原，F11=全屏，Esc=退出全屏，F9=隐藏/显示控制面板，F8=大师拍摄，F7=应用大师参数，F6=点评上一张，F10=高级设置与运行诊断。
 
 人脸检测模型：`models/`（OpenCV haarcascade/lbp，来自系统 opencv-data 包）。
 
@@ -44,9 +44,12 @@ sudo apt install python3 python3-tk python3-pil python3-numpy python3-opencv \
 | `CAMERA_LIVE_MODELS` | OpenCV 模型目录 | `<项目目录>/models` |
 | `CAMERA_LIVE_STATE_DIR` | 日志/状态文件目录 | `<项目目录>` |
 | `CAMERA_LIVE_LVSTREAM` | lvstream 可执行文件 | `<项目目录>/lvstream` |
-| `CAMERA_LIVE_PREVIEW_FPS` | 预览渲染帧率上限（5–30） | `16` |
-| `CAMERA_LIVE_AI_MIN_INTERVAL` | 实时分析最小间隔秒 | `1.0` |
-| `CAMERA_LIVE_AI_MAX_INTERVAL` | 实时分析最大间隔秒 | `2.5` |
+| `CAMERA_LIVE_ACTIVE_FPS` | 操作/拍摄时预览帧率（5–30） | `20` |
+| `CAMERA_LIVE_IDLE_FPS` | 静置取景时预览帧率（3–30） | `7` |
+| `CAMERA_LIVE_AI_MIN_INTERVAL` | 实时分析最小间隔秒（0.4–10） | `1.0` |
+| `CAMERA_LIVE_AI_MAX_INTERVAL` | 实时分析最大间隔秒（1–15） | `2.5` |
+
+以上帧率/分析间隔也可以在应用内按 **F10** 或点击右上角 **⚙** 打开“高级设置与运行诊断”实时调整，并显示当前 fps、延迟、AI 分析耗时、累计分析次数和进程 CPU 时间。
 
 配置文件由应用自动记忆（上次参数、输出目录、延时/定时/证件照选项及大师智能体开关/场景），不纳入版本管理。日志：`lvstream.log`、`loop.log`；大师点评报告保存在输出目录 `master_report_*.txt`。
 
@@ -55,7 +58,13 @@ sudo apt install python3 python3-tk python3-pil python3-numpy python3-opencv \
 | 文件/目录 | 说明 |
 |---|---|
 | `viewer.py` | 启动入口（精简为调用 `cameralive.app.App`） |
-| `cameralive/app.py` | 主应用：相机控制、拍摄、延时/定时、证件照、回看、配置 |
+| `cameralive/app.py` | 应用核心：初始化、状态、配置读写、主循环与调度 |
+| `cameralive/camera_ui.py` | 相机控制页 UI 与参数菜单、更多参数对话框 |
+| `cameralive/capture_mixin.py` | 拍照、延时/定时、B门、包围曝光、视频合成 |
+| `cameralive/idphoto_mixin.py` | 证件照参考框/人脸裁剪/换底/排版 |
+| `cameralive/gallery_mixin.py` | 照片回看、删除、相机卡同步、文件夹 |
+| `cameralive/settings_ui.py` | 高级设置与运行诊断窗口（F10） |
+| `cameralive/options.py` | 相机参数与界面选项常量 |
 | `cameralive/master_ui.py` | 摄影大师智能体界面（Mixin）：实时面板、一键拍摄、点评窗口 |
 | `cameralive/master/` | 摄影大师智能体模块：`knowledge` / `utils` / `analysis` / `advisor` / `critique` / `grade` / `cli` |
 | `cameralive/imaging.py` | 图像质检、人脸检测、证件照裁剪/换底/排版 |
@@ -74,10 +83,11 @@ sudo apt install python3 python3-tk python3-pil python3-numpy python3-opencv \
 
 ## 性能与界面优化
 
-- **实时分析节流**：分析间隔根据耗时在 1.0–2.5 秒间自适应；画面分析前先缩到 640px 内，OpenCV 限制单线程，避免多核 CPU 峰值。
+- **动态预览帧率**：操作/拍摄时自动升到约 20fps，静置 3 秒后降到约 7fps；可按需配置并实时显示档位。
+- **实时分析节流**：分析间隔根据耗时在 1.0–2.5 秒间自适应；加入画面变化检测，画面稳定时跳过重复分析，场景明显变化时立即重新分析；画面先缩到 640px 内，OpenCV 限制单线程，避免多核 CPU 峰值。
 - **叠加层缓存**：大师叠加层按分析结果缓存，直方图按约 4fps 更新，并与大师层合并后每帧只做一次透明合成。
-- **帧率控制**：默认预览渲染上限 16fps（可调），实测实时取景 CPU 占用从约 150% 降到约 80%，延迟仍保持几十毫秒。
-- **界面**：统一深色主题、Noto Sans CJK 字体层级；右侧面板加宽到 300px，大师页改为卡片式 2×2 选项与结果卡；底部状态栏带颜色圆点与语义色（进行中/完成/失败）。
+- **实测效果**：实时取景 CPU 占用从约 150–160% 降到静置约 60–70%，交互操作时仍保持流畅响应。
+- **界面**：统一深色主题、Noto Sans CJK 字体层级；右侧面板加宽到 300px，大师页改为卡片式 2×2 选项与结果卡；底部状态栏带颜色圆点与语义色（进行中/完成/失败）；新增 F10 高级设置与运行诊断窗口。
 
 ## 自动拍摄与参数优化
 
@@ -122,10 +132,12 @@ python3 master.py 图片.JPG [--grade]
 
 ## 自动化测试
 
-离线测试不访问相机，覆盖：大师分析/推荐/点评/调色、路径与环境变量、相机参数与文件解析、图像质检/证件照排版、节流器、叠加层缓存与状态颜色。
+离线测试不访问相机，覆盖：大师分析/推荐/点评/调色、路径与环境变量、相机参数与文件解析、图像质检/证件照排版、自适应节流、动态帧率控制器、画面变化检测、叠加层缓存与状态颜色、无相机 UI 冒烟测试（窗口构建/标签切换/高级设置）。GitHub Actions 会在 `xvfb` 无头显示下运行全部测试。
 
 ```bash
 python3 -m unittest discover -s tests -v
+# 无显示器的服务器/CI：
+xvfb-run -a python3 -m unittest discover -s tests -v
 ```
 
 ## 开源协议

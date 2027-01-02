@@ -99,7 +99,8 @@ echo "== 安装完成 =="
 echo "项目目录：$DIR"
 echo "启动：$DIR/start.sh  或双击桌面图标"
 echo "可选环境变量：CAMERA_LIVE_HOME / CAMERA_LIVE_OUTDIR / CAMERA_LIVE_CONFIG /"
-echo "              CAMERA_LIVE_MODELS / CAMERA_LIVE_STATE_DIR / CAMERA_LIVE_LVSTREAM"
+echo "              CAMERA_LIVE_MODELS / CAMERA_LIVE_STATE_DIR / CAMERA_LIVE_LVSTREAM /"
+echo "              CAMERA_LIVE_ACTIVE_FPS / CAMERA_LIVE_IDLE_FPS / CAMERA_LIVE_AI_*_INTERVAL"
 
 if [ "$DO_TEST" = 1 ]; then
   echo "== 运行离线测试 =="
